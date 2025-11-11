@@ -2,7 +2,7 @@
 <html>
 <head>
     <title>Judith - Live Agent Dashboard</title>
-    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <style>
         * { box-sizing: border-box; }
         body { 
@@ -134,6 +134,15 @@
         }
         .status-waiting { background: #fff3cd; color: #856404; }
         .status-connected { background: #d1edff; color: #0d9488; }
+        .connection-status {
+            padding: 10px;
+            text-align: center;
+            background: #fef3c7;
+            border-radius: 5px;
+            margin: 10px;
+        }
+        .connected { background: #d1fae5; }
+        .disconnected { background: #fee2e2; }
     </style>
 </head>
 <body>
@@ -141,6 +150,10 @@
         <div class="header">
             <h1>Judith De Salit - Live Agent Dashboard</h1>
             <p>Manage customer connections in real-time</p>
+        </div>
+        
+        <div id="connectionStatus" class="connection-status">
+            Connecting to server...
         </div>
         
         <div class="stats">
@@ -161,7 +174,11 @@
         <div class="panels">
             <div class="panel">
                 <div class="panel-header">Pending Connections</div>
-                <div id="pendingList"></div>
+                <div id="pendingList">
+                    <div style="padding: 20px; text-align: center; color: #666;">
+                        No pending connections
+                    </div>
+                </div>
             </div>
             
             <div class="panel">
@@ -176,13 +193,30 @@
     </div>
 
     <script>
-        const socket = io();
+        // Connect to your Render backend
+        const socket = io('https://judith-backend.onrender.com');
         let currentCustomer = null;
 
-        // Join as admin
-        socket.emit('admin-join', {
-            name: 'Judith',
-            email: 'contact@judithdesalit.info'
+        // Connection status
+        socket.on('connect', () => {
+            document.getElementById('connectionStatus').innerHTML = '✅ Connected to server';
+            document.getElementById('connectionStatus').className = 'connection-status connected';
+            
+            // Join as admin
+            socket.emit('admin-join', {
+                name: 'Judith De Salit',
+                email: 'contact@judithdesalit.info'
+            });
+        });
+
+        socket.on('disconnect', () => {
+            document.getElementById('connectionStatus').innerHTML = '❌ Disconnected from server';
+            document.getElementById('connectionStatus').className = 'connection-status disconnected';
+        });
+
+        socket.on('connect_error', (error) => {
+            document.getElementById('connectionStatus').innerHTML = '❌ Connection failed: ' + error.message;
+            document.getElementById('connectionStatus').className = 'connection-status disconnected';
         });
 
         // Update stats
@@ -251,7 +285,7 @@
                 </div>
                 <div class="chat-window" id="chatWindow"></div>
                 <div class="input-area">
-                    <input type="text" id="messageInput" placeholder="Type your message...">
+                    <input type="text" id="messageInput" placeholder="Type your message..." onkeypress="handleKeyPress(event)">
                     <button onclick="sendMessage()" id="sendButton">Send</button>
                 </div>
             `;
@@ -261,14 +295,14 @@
 
         // Handle new messages
         socket.on('new-message', (message) => {
-            if (currentCustomer) {
+            if (currentCustomer && message.sender === 'customer') {
                 const chatWindow = document.getElementById('chatWindow');
                 const messageDiv = document.createElement('div');
-                messageDiv.className = `message ${message.sender === 'customer' ? 'customer-message' : 'admin-message'}`;
+                messageDiv.className = 'message customer-message';
                 messageDiv.innerHTML = `
-                    <div style="font-weight: 500;">${message.senderName}</div>
+                    <div style="font-weight: 500;">${message.senderName || 'Customer'}</div>
                     <div>${message.text}</div>
-                    <small style="opacity: 0.7;">${new Date(message.timestamp).toLocaleTimeString()}</small>
+                    <small style="opacity: 0.7;">${new Date().toLocaleTimeString()}</small>
                 `;
                 chatWindow.appendChild(messageDiv);
                 chatWindow.scrollTop = chatWindow.scrollHeight;
@@ -281,22 +315,39 @@
             const text = input.value.trim();
             
             if (text && currentCustomer) {
-                socket.emit('send-message', { text });
+                // Add message to chat window immediately
+                const chatWindow = document.getElementById('chatWindow');
+                const messageDiv = document.createElement('div');
+                messageDiv.className = 'message admin-message';
+                messageDiv.innerHTML = `
+                    <div style="font-weight: 500;">You</div>
+                    <div>${text}</div>
+                    <small style="opacity: 0.7;">${new Date().toLocaleTimeString()}</small>
+                `;
+                chatWindow.appendChild(messageDiv);
+                chatWindow.scrollTop = chatWindow.scrollHeight;
+                
+                // Send to customer
+                socket.emit('send-message', { 
+                    text: text,
+                    to: currentCustomer.socketId 
+                });
+                
                 input.value = '';
             }
         };
 
         // Handle enter key
-        document.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter' && document.getElementById('messageInput')) {
+        window.handleKeyPress = (e) => {
+            if (e.key === 'Enter') {
                 sendMessage();
             }
-        });
+        };
 
         // Handle new pending connections
         socket.on('new-pending-connection', (connection) => {
-            // Refresh the pending list
-            socket.emit('admin-join', { name: 'Judith', email: 'contact@judithdesalit.info' });
+            console.log('New customer waiting:', connection);
+            // The pending-connections event will refresh the list
         });
     </script>
 </body>
