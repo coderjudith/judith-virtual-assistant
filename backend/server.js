@@ -1,200 +1,189 @@
 const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
-const cors = require('cors');
 const path = require('path');
+const cors = require('cors');
 
 const app = express();
 const server = http.createServer(app);
-
-// Configure CORS for production
 const io = socketIo(server, {
-  cors: {
-    origin: process.env.FRONTEND_URL || "http://localhost:3000",
-    methods: ["GET", "POST"],
-    credentials: true
-  }
+    cors: {
+        origin: "*",
+        methods: ["GET", "POST"]
+    }
 });
 
-app.use(cors({
-  origin: process.env.FRONTEND_URL || "http://localhost:3000",
-  credentials: true
-}));
+// Middleware
+app.use(cors());
 app.use(express.json());
-
-// Serve admin interface
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static('public'));
 
 // Store active connections
-const activeConnections = new Map();
-const liveAgents = new Map();
-const pendingConnections = new Map();
+const pendingConnections = [];
+const activeConnections = new Map(); // socketId -> customer data
+const adminSockets = new Set();
 
-// Routes
+// Serve admin panel
+app.get('/admin', (req, res) => {
+    res.sendFile(path.join(__dirname, 'admin.html'));
+});
+
+// Serve the main page (if needed)
 app.get('/', (req, res) => {
-  res.json({ 
-    message: 'Judith De Salit - Live Agent Chat Server',
-    status: 'running',
-    timestamp: new Date().toISOString()
-  });
-});
-
-app.get('/health', (req, res) => {
-  res.json({ 
-    status: 'healthy',
-    activeConnections: activeConnections.size,
-    pendingConnections: pendingConnections.size,
-    liveAgents: liveAgents.size
-  });
-});
-
-// Get pending connections for admin
-app.get('/admin/pending', (req, res) => {
-  res.json(Array.from(pendingConnections.values()));
-});
-
-// Get all active connections for admin
-app.get('/admin/connections', (req, res) => {
-  res.json(Array.from(activeConnections.values()));
+    res.send('Judith Backend Server is Running!');
 });
 
 // Socket.io connection handling
 io.on('connection', (socket) => {
-  console.log('User connected:', socket.id);
+    console.log('🔗 New connection:', socket.id);
 
-  // Customer joins
-  socket.on('customer-join', (customerData) => {
-    const connection = {
-      socketId: socket.id,
-      type: 'customer',
-      ...customerData,
-      status: 'waiting',
-      joinedAt: new Date(),
-      messages: []
-    };
-    
-    activeConnections.set(socket.id, connection);
-    pendingConnections.set(socket.id, connection);
-    
-    // Notify admin about new pending connection
-    io.emit('new-pending-connection', connection);
-    console.log('Customer joined:', customerData.name);
-  });
-
-  // Admin joins
-  socket.on('admin-join', (adminData) => {
-    const admin = {
-      socketId: socket.id,
-      type: 'admin',
-      ...adminData,
-      joinedAt: new Date()
-    };
-    
-    activeConnections.set(socket.id, admin);
-    liveAgents.set(socket.id, admin);
-    
-    // Send all pending connections to admin
-    socket.emit('pending-connections', Array.from(pendingConnections.values()));
-    console.log('Admin joined:', adminData.name);
-  });
-
-  // Admin accepts connection
-  socket.on('admin-accept-connection', (customerSocketId) => {
-    const customer = activeConnections.get(customerSocketId);
-    const admin = activeConnections.get(socket.id);
-    
-    if (customer && admin) {
-      // Update customer status
-      customer.status = 'connected';
-      customer.assignedAdmin = admin.name;
-      customer.assignedAt = new Date();
-      
-      // Remove from pending
-      pendingConnections.delete(customerSocketId);
-      
-      // Notify both parties
-      io.to(customerSocketId).emit('live-agent-connected', {
-        agentName: admin.name,
-        message: `You're now connected with ${admin.name}! How can I help you today?`
-      });
-      
-      socket.emit('connection-accepted', customer);
-      
-      console.log(`Admin ${admin.name} connected with customer ${customer.name}`);
-    }
-  });
-
-  // Handle messages
-  socket.on('send-message', (data) => {
-    const connection = activeConnections.get(socket.id);
-    
-    if (connection) {
-      const message = {
-        id: Date.now(),
-        text: data.text,
-        sender: connection.type,
-        timestamp: new Date(),
-        senderName: connection.name
-      };
-      
-      // Store message
-      connection.messages = connection.messages || [];
-      connection.messages.push(message);
-      
-      // Route message based on connection type
-      if (connection.type === 'customer' && connection.status === 'connected') {
-        // Find assigned admin
-        const adminEntry = Array.from(liveAgents.entries()).find(([_, admin]) => 
-          admin.name === connection.assignedAdmin
-        );
+    // Customer joins the queue
+    socket.on('customer-join', (customerData) => {
+        console.log('👤 Customer joined:', customerData);
         
-        if (adminEntry) {
-          io.to(adminEntry[0]).emit('new-message', {
-            ...message,
-            customer: connection.name
-          });
-        }
-      } else if (connection.type === 'admin') {
-        // Find customer this admin is talking to
-        const customerEntry = Array.from(activeConnections.entries()).find(([_, cust]) => 
-          cust.assignedAdmin === connection.name && cust.type === 'customer'
-        );
+        const customer = {
+            socketId: socket.id,
+            name: customerData.name,
+            email: customerData.email,
+            page: customerData.page,
+            joinedAt: new Date(),
+            roomId: `room_${socket.id}`
+        };
         
-        if (customerEntry) {
-          io.to(customerEntry[0]).emit('new-message', {
-            ...message,
-            agentName: connection.name
-          });
-        }
-      }
-    }
-  });
+        // Add to pending connections
+        pendingConnections.push(customer);
+        activeConnections.set(socket.id, customer);
+        
+        // Join their own room
+        socket.join(customer.roomId);
+        
+        // Notify customer
+        socket.emit('live-agent-connected', {
+            message: "You're in the queue! Judith will be with you shortly.",
+            roomId: customer.roomId
+        });
+        
+        // Notify all admins
+        adminSockets.forEach(adminSocket => {
+            adminSocket.emit('new-pending-connection', customer);
+            adminSocket.emit('pending-connections', pendingConnections);
+        });
+        
+        console.log('📢 Notified admins about new customer');
+    });
 
-  // Handle disconnection
-  socket.on('disconnect', () => {
-    const connection = activeConnections.get(socket.id);
-    
-    if (connection) {
-      if (connection.type === 'customer') {
-        pendingConnections.delete(socket.id);
+    // Admin joins the dashboard
+    socket.on('admin-join', (adminData) => {
+        console.log('👩‍💼 Admin joined:', adminData);
+        adminSockets.add(socket);
         
-        // Notify admin if this was a pending connection
-        if (connection.status === 'waiting') {
-          io.emit('pending-connection-removed', socket.id);
+        // Send current pending connections to admin
+        socket.emit('pending-connections', pendingConnections);
+        
+        socket.emit('admin-status', {
+            message: "Admin dashboard connected",
+            pendingCount: pendingConnections.length
+        });
+    });
+
+    // Admin accepts a customer connection
+    socket.on('admin-accept-connection', (customerSocketId) => {
+        console.log('🤝 Admin accepting connection:', customerSocketId);
+        
+        const customer = pendingConnections.find(c => c.socketId === customerSocketId);
+        if (customer) {
+            // Remove from pending
+            const index = pendingConnections.findIndex(c => c.socketId === customerSocketId);
+            pendingConnections.splice(index, 1);
+            
+            // Admin joins customer's room
+            socket.join(customer.roomId);
+            
+            // Notify customer that admin joined
+            io.to(customerSocketId).emit('admin-joined', {
+                message: "Judith has joined the conversation! You can now chat directly.",
+                adminName: "Judith"
+            });
+            
+            // Notify admin
+            socket.emit('connection-accepted', customer);
+            
+            // Update other admins
+            adminSockets.forEach(adminSocket => {
+                if (adminSocket !== socket) {
+                    adminSocket.emit('pending-connections', pendingConnections);
+                }
+            });
+            
+            console.log('✅ Admin connected to customer:', customer.name);
         }
-      } else if (connection.type === 'admin') {
-        liveAgents.delete(socket.id);
-      }
-      
-      activeConnections.delete(socket.id);
-    }
-    
-    console.log('User disconnected:', socket.id);
-  });
+    });
+
+    // Send message
+    socket.on('send-message', (data) => {
+        console.log('📨 Message received:', data);
+        
+        const customer = activeConnections.get(socket.id);
+        const isAdmin = adminSockets.has(socket);
+        
+        if (isAdmin && data.to) {
+            // Admin sending to customer
+            io.to(data.to).emit('new-message', {
+                text: data.text,
+                sender: 'admin',
+                senderName: 'Judith',
+                timestamp: new Date()
+            });
+        } else if (customer) {
+            // Customer sending to admin
+            const messageData = {
+                text: data.text,
+                sender: 'customer',
+                senderName: customer.name,
+                timestamp: new Date(),
+                roomId: customer.roomId
+            };
+            
+            // Send to all admins in the customer's room
+            adminSockets.forEach(adminSocket => {
+                if (adminSocket.rooms.has(customer.roomId)) {
+                    adminSocket.emit('new-message', messageData);
+                }
+            });
+            
+            // Also send to customer (echo)
+            socket.emit('new-message', {
+                ...messageData,
+                sender: 'customer'
+            });
+        }
+    });
+
+    // Handle disconnection
+    socket.on('disconnect', () => {
+        console.log('🔌 Client disconnected:', socket.id);
+        
+        // Remove from pending connections
+        const pendingIndex = pendingConnections.findIndex(c => c.socketId === socket.id);
+        if (pendingIndex !== -1) {
+            pendingConnections.splice(pendingIndex, 1);
+        }
+        
+        // Remove from active connections
+        activeConnections.delete(socket.id);
+        
+        // Remove admin
+        adminSockets.delete(socket);
+        
+        // Update all admins
+        adminSockets.forEach(adminSocket => {
+            adminSocket.emit('pending-connections', pendingConnections);
+        });
+    });
 });
 
-const PORT = process.env.PORT || 3001;
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Judith Live Agent Server running on port ${PORT}`);
-  console.log(`Frontend URL: ${process.env.FRONTEND_URL || 'http://localhost:3000'}`);
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
+    console.log(`📊 Admin panel: http://localhost:${PORT}/admin`);
 });

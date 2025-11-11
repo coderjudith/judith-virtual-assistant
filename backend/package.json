@@ -1,7 +1,7 @@
 {
-  "name": "judith-live-agent-backend",
+  "name": "judith-backend",
   "version": "1.0.0",
-  "description": "Real-time live agent chat backend for Judith De Salit",
+  "description": "Live chat backend for Judith",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -10,13 +10,9 @@
   "dependencies": {
     "express": "^4.18.2",
     "socket.io": "^4.7.2",
-    "cors": "^2.8.5",
-    "path": "^0.12.7"
-  },
-  "devDependencies": {
-    "nodemon": "^3.0.1"
+    "cors": "^2.8.5"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=14.0.0"
   }
 }
