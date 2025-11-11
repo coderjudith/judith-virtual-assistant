@@ -344,11 +344,7 @@
             }
         };
 
-        // Handle new pending connections
-        socket.on('new-pending-connection', (connection) => {
-            console.log('New customer waiting:', connection);
-            // The pending-connections event will refresh the list
-        });
+        // Handle new pending connections - removed duplicate handling
     </script>
 </body>
 </html>
